@@ -1,0 +1,3 @@
+<resources>
+    <string name="description">仅在你启动任务后向选定的前台游戏发送触摸手势。读取当前窗口包名以防止切换应用后误触。画面由系统单独授权，在本机处理。</string>
+</resources>
