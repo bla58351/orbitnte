@@ -24,6 +24,22 @@ class MobilePilot(private val r:Runner) {
     private var received=false
     private var aim=""
     private val cooldown=mutableMapOf<String,Long>()
+    val guarding get()=r.config.autoDodge && "combat" in r.config.selected && r.current==null && r.combat
+    private val rotate="切换角色" in r.config.combo || r.config.autoDodge
+    private var party=PartyRotation()
+    private var reactAfter=0L
+    private var redAfter=0L
+    private var rotateAfter=0L
+    private data class Sprint(val hit:Hit,val anchor:Hit,val width:Int,val time:Long)
+    private data class Pending(val cue:Cue,val start:Long,val delay:Long)
+    private var recentSprint:Sprint?=null
+    private var pending:Pending?=null
+    internal val waitingDodge get()=pending!=null
+    internal fun canRotate(time:Long)=time>=rotateAfter
+    internal fun clearProbes() {
+        recentSprint=null
+        pending=null
+    }
     private var clock=0L
     private lateinit var f:MobileAtlas.Frame
     // A decision is cleared at the start of each observation.
@@ -37,6 +53,11 @@ class MobilePilot(private val r:Runner) {
         strides=0; turns=0; missed=0; attacks=0; combo=0; clears=0; repeats=0; previous=""
         received=false; cleanup=false; aim=""
         cooldown.clear()
+        party=PartyRotation()
+        reactAfter=0L
+        redAfter=0L
+        rotateAfter=0L
+        clearProbes()
     }
     private fun pause(reason:String,hit:Hit)=Command("暂停",hit,stop=reason)
     private fun waitFor(text:String):Command? {
@@ -77,6 +98,7 @@ class MobilePilot(private val r:Runner) {
                 return tap("再次挑战",f.get("retry")!!,2800) { t ->
                     r.accepted("再次挑战",t)
                     route=Route.ENTERED; strides=0; attacks=0; combo=0; cooldown.clear()
+                    party=PartyRotation()
                 }
             val exit=f.get("leave",.88f) ?: return waitFor("等待退出按钮")
             return advance("完成结算",exit)
@@ -104,6 +126,11 @@ class MobilePilot(private val r:Runner) {
         if("travel" in r.config.selected) f.get("teleport",.90f)?.let { return tap("传送",it,2800) }
         if(r.combat && f.hud) {
             if(f.get("win",.77f)!=null) return waitFor("战斗已结束")
+            if(!f.enemyVisible && r.config.selected.any { it!="combat" }) {
+                // Let other watches (e.g. pickup) use the normal recognition path.
+                hint="等待敌人出现"
+                return null
+            }
             return attack(trained)
         }
         return null
@@ -244,7 +271,7 @@ class MobilePilot(private val r:Runner) {
         val gem=f.souvenir()
         if(gem==null) {
             if(++missed<3) return waitFor("等待纪念品标记")
-            val anchor=f.dodge ?: return waitFor("等待战斗界面")
+            val anchor=f.combatAnchor ?: return waitFor("等待战斗界面")
             if(turns>=5) return pause("未找到纪念品，请朝向标记后继续",anchor)
             // Turn in place, well above the action buttons. Never push the stick
             // forward when no target was found.
@@ -269,22 +296,90 @@ class MobilePilot(private val r:Runner) {
         val dest=h.copy(x=h.x+offset*.205f*f.p.h/f.p.w,y=h.y-.205f)
         return Command(name,h,duration,dragTo=dest,settle=310,onSent={ strides++ })
     }
+    // Also called during normal combo recovery, without advancing the combo.
+    fun react(frame:MobileAtlas.Frame,time:Long,trained:(String)->Hit?):Command? {
+        if(!guarding || time<reactAfter) return null
+        val due=pending
+        if(due!=null && time<due.start+due.delay) return null
+        pending=null
+        val active=due?.takeIf { time-it.start<=it.delay+145 }
+        val cue=active?.cue ?: CombatWarning.locate(frame.p) ?: return null
+        if(!frame.enemyVisible || frame.get("prompt",.82f)!=null || frame.get("double",.85f)!=null) return null
+        val anchor=frame.combatAnchor ?: return null
+        if(cue.kind==Warning.RED) {
+            if(time<redAfter) return null
+            val cached=!frame.hud
+            val hit=if(cached) {
+                // The lower icon can disappear in a flash. Never infer a new
+                // button from coordinates or use the jump icon as the target.
+                recentSprint?.takeIf {
+                    time-it.time in 0..1250 && frame.p.w==it.width && anchor.confidence>=.86f &&
+                        abs(anchor.x-it.anchor.x)<.009f && abs(anchor.y-it.anchor.y)<.012f
+                }?.hit?.copy(via="遮挡 · 近期冲刺键")
+            } else frame.sprint(trained("闪避"))
+            if(hit==null) return null
+            val basic=if(cached) frame.get("attackA",.8f) ?: frame.get("attackB",.8f)
+                else trained("普攻") ?: frame.attack()
+            if(basic==null) return null
+            val delay=active?.delay ?: cue.delayMs(frame.p.w)
+            if(active==null && delay>0) {
+                pending=Pending(cue,time,delay)
+                return null
+            }
+            val lock=if(delay>0) 1050L else 850L
+            val timing=DodgeTiming(cue.x,cue.y,cue.obscured,delay,time-(active?.start ?: time),cached,lock)
+            return Command("红光闪避反击",hit,hold=35,settle=135,followUp=basic,followAfterMs=96,dodgeTiming=timing,onSent={ t ->
+                redAfter=t+580
+                rotateAfter=t+lock
+                cooldown["闪避"]=t+700
+                attacks++
+            })
+        }
+        if(!frame.hud) return null
+        val basic=trained("普攻") ?: frame.attack() ?: return null
+        if(!party.confirm(time) { row -> portrait(frame.p,(anchor.x*frame.p.w).roundToInt()+18,row) })
+            return null
+        val mate=party.choose(frame.teammates(),time) ?: return null
+        return Command("黄圈切人打击",mate.hit,hold=35,settle=245,followUp=basic,followAfterMs=155,onSent={ t ->
+            party.sent(mate,t)
+            reactAfter=t+570
+            cooldown["切换角色"]=t+2050
+            attacks++
+        })
+    }
+
     private fun attack(trained:(String)->Hit?):Command? {
+        if(!f.enemyVisible) return waitFor("等待敌人出现")
         val basic=trained("普攻") ?: f.attack() ?: return waitFor("等待普攻按钮")
+        val anchor=f.combatAnchor
+        if(guarding && anchor!=null && f.hud) {
+            f.sprint(null)?.let { recentSprint=Sprint(it,anchor,f.p.w,clock) }
+        }
+        val skill by lazy { trained("技能") ?: f.glyph(-175,97,25,85) }
+        if(rotate && anchor!=null) {
+            if(!party.confirm(clock) { row -> portrait(f.p,(anchor.x*f.p.w).roundToInt()+18,row) })
+                return waitFor("等待换人头像更新")
+            party.observeSkill(clock,skill!=null,if(skill==null) SkillTimer.seconds(f.p,anchor) else null)
+        }
+        fun key(a:String)=if(rotate && (a=="技能" || a=="终结技")) "$a:${party.active}" else a
         val planned=r.config.combo[combo%r.config.combo.size]
-        val ready=clock >= (cooldown[planned] ?: 0L)
-        val candidate=if(!ready) null else trained(planned) ?: when(planned) {
-            "技能" -> f.glyph(-175,97,25,85)
-            "终结技" -> f.glyph(-175,4,30,190,true) ?: f.get("ultA",.89f)
-            "闪避" -> f.dodge
-            "切换角色" -> f.team()
+        val ready=clock >= (cooldown[key(planned)] ?: 0L)
+        val next=if(ready && planned=="切换角色" && canRotate(clock)) party.choose(f.teammates(),clock) else null
+        val candidate=if(!ready) null else when(planned) {
+            "切换角色" -> next?.hit
+            "技能" -> skill
+            "终结技" -> trained(planned) ?: f.glyph(-175,4,30,190,true) ?: f.get("ultA",.89f)
+            "闪避" -> f.sprint(trained(planned))
             else -> basic
         }
         val action=if(candidate==null) "普攻" else planned
         val delay=when(action) { "切换角色"->450L; "终结技"->1650L; "技能"->390L; else->125L }
-        return Command(action,candidate ?: basic,settle=delay,onSent={ time ->
+        return Command(action,candidate ?: basic,hold=if(guarding) 36 else 53,settle=delay,onSent={ time ->
             combo++; attacks++
-            cooldown[action]=time+when(action) {
+            if(next!=null) party.sent(next,time)
+            if(action=="闪避") rotateAfter=time+850
+            if(action=="技能" && rotate) party.skillSent(time)
+            cooldown[key(action)]=time+when(action) {
                 "技能"->1600; "终结技"->5500; "闪避"->900; "切换角色"->2200; else->0
             }
         })

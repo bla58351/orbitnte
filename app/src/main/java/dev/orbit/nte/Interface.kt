@@ -159,6 +159,7 @@ fun Orbit(c:Config,games:Map<String,String>,floating:Boolean,marks:List<String>,
                                 Range("图标匹配阈值",c.threshold,75,97,1,"%") { save(c.copy(threshold=it)) }
                                 Range("常规扫描间隔",c.interval,200,1200,50," ms") { save(c.copy(interval=it)) }
                             }
+                            DebugSettings()
                             Section("任务参数")
                             Sheet {
                                 Range("副本及其他闲趣（不含钓鱼）",c.rounds,1,20,1," 轮") { save(c.copy(rounds=it)) }
@@ -303,6 +304,12 @@ fun Orbit(c:Config,games:Map<String,String>,floating:Boolean,marks:List<String>,
                 else Switch(on,{toggle()})
             }
             if(p.id=="fish") FishingOptions(c,save)
+            if(p.id=="combat") {
+                Item(Icons.Default.PlayArrow,"自动闪避","红光冲刺后普攻，黄圈切人后普攻。随自动战斗生效。",
+                    onClick={save(c.copy(autoDodge=!c.autoDodge))},active=c.autoDodge) {
+                    Switch(c.autoDodge,{save(c.copy(autoDodge=it))})
+                }
+            }
         }
     }
     Hint(if(inOverlay) "展开悬浮球 → 任务 → ${Group.entries[group].title}，点击任务名称即可启动。切换任务会重置进度。"
@@ -349,11 +356,11 @@ fun Orbit(c:Config,games:Map<String,String>,floating:Boolean,marks:List<String>,
         }
         HorizontalDivider(color=Color(0xffdce2f4))
         Row(verticalAlignment=Alignment.CenterVertically) {
-            Text("首竿前自动补万能鱼饵",fontWeight=strong,fontSize=14.sp,modifier=Modifier.weight(1.3f))
+            Text("缺饵时自动买满万能鱼饵",fontWeight=strong,fontSize=14.sp,modifier=Modifier.weight(1.3f))
             Switch(c.autoBait,{save(c.copy(autoBait=it))})
         }
-        Text("仅首竿前检查一次。其他鱼饵耗尽或中途缺饵时暂停。",color=dim,fontSize=12.sp,lineHeight=18.sp)
-        if(c.autoBait) Text("每次启动任务最多补 1 份，消耗 5 个蓝色贝壳",color=green,fontWeight=strong,fontSize=12.sp)
+        Text("收到缺饵提示并确认库存为零后，自动购买 99 份，扣除 495 个蓝色贝壳。后续轮次耗尽可再次购买。",
+            color=if(c.autoBait) Color(0xffa43a25) else dim,fontWeight=strong,fontSize=12.sp,lineHeight=18.sp)
     }
 }
 
@@ -362,6 +369,39 @@ fun Orbit(c:Config,games:Map<String,String>,floating:Boolean,marks:List<String>,
         Column(Modifier.padding(vertical=6.dp),content=content)
     }
 }
+@Composable private fun DebugSettings() {
+    val context=LocalContext.current
+    val state by Diagnostics.state.collectAsState()
+    var reveal by remember(state.port) { mutableStateOf(false) }
+    Section("开发与调试")
+    Sheet {
+        Item(Icons.Default.Info,"调试服务","仅限本机及 ADB 转发 · 只读 · 1 小时后关闭") {
+            Switch(state.enabled,{ if(it) Diagnostics.enable(context) else Diagnostics.stop() })
+        }
+        if(state.enabled && state.port==0) Text("正在启动…",Modifier.padding(16.dp),color=dim)
+        if(state.error.isNotEmpty()) Text(state.error,Modifier.padding(16.dp),color=accent)
+        if(state.port>0) {
+            HorizontalDivider(color=Color(0xffe8edff))
+            Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text("已开启  ·  127.0.0.1  ·  端口 ${state.port}",color=green,fontWeight=strong)
+                Text("已配对的电脑可通过 ADB 读取任务、配置与运行记录。调试完成后请关闭。",fontSize=13.sp,color=dim)
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                        Text("adb forward tcp:18765 tcp:${state.port}",fontSize=13.sp,color=ink)
+                        Text("http://127.0.0.1:18765/v1/snapshot",fontSize=13.sp,color=ink)
+                        if(reveal) Text("Bearer ${state.token}",fontSize=13.sp,color=ink)
+                    }
+                }
+                Item(Icons.Default.PlayArrow,"实时画面","仅任务运行时传输游戏画面，可能包含 UID、聊天和通知。手机不存图。") {
+                    Switch(state.video,{ Diagnostics.video(it) })
+                }
+                if(state.video) Text("已允许读取画面 · 暂停或离开游戏时断流。请勿分享令牌。",fontSize=12.sp,color=green)
+                TextButton(onClick={reveal=!reveal}) { Text(if(reveal) "隐藏访问令牌" else "显示访问令牌") }
+            }
+        }
+    }
+}
+
 @Composable private fun Section(name:String) { Text(name,fontSize=17.sp,fontWeight=strong) }
 @Composable private fun Hint(s:String) { Text(s,color=dim,fontSize=13.sp,lineHeight=21.sp,modifier=Modifier.padding(horizontal=4.dp)) }
 @Composable private fun Chip(s:String,on:Boolean=false) {

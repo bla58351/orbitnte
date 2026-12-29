@@ -3,10 +3,10 @@ package dev.orbit.nte
 import kotlin.math.*
 
 class Pixels(val w:Int,val h:Int,val rgb:IntArray) {
-    val gray=IntArray(rgb.size) { i ->
+    val gray by lazy(LazyThreadSafetyMode.NONE) { IntArray(rgb.size) { i ->
         val c=rgb[i]
         ((c shr 16 and 255)*77+(c shr 8 and 255)*150+(c and 255)*29) shr 8
-    }
+    } }
     fun at(x:Int,y:Int)=gray[y*w+x]
     fun patch(x:Int,y:Int,size:Int):Pixels? {
         val left=x-size/2
@@ -123,8 +123,8 @@ object FishingBar {
                 delta<0 -> "向右"
                 else -> "向左"
             }
-            // Leave a margin inside the moving target, then remeasure after a short press.
-            if(dir==last) return Steering(dir,((abs(delta)-(final-first)/6)*4L).coerceIn(75L,260L))
+            // Catch up faster outside the center, but limit time before a reversal can be seen.
+            if(dir==last) return Steering(dir,((abs(delta)-(final-first)/6)*8L).coerceIn(105L,450L))
             last=dir
         }
         return null

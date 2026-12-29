@@ -102,11 +102,13 @@ class OrbitTest {
     }
     @Test fun combatNeedsAttackAndUsesCombo() {
         val r=Runner(Config(selected=listOf("combat")))
-        assertNull(r.choose(mapOf("技能" to hit),10))
+        assertNull(r.choose(mapOf("技能" to hit),10,enemyVisible=true))
         val both=mapOf("技能" to hit,"普攻" to hit)
-        assertEquals("技能",r.choose(both,100)?.action)
+        assertNull(r.choose(both,50))
+        assertEquals("技能",r.choose(both,100,enemyVisible=true)?.action)
         r.accepted("技能",100)
-        assertEquals("普攻",r.choose(both,200)?.action)
+        assertNull(r.choose(both,150,enemyVisible=false))
+        assertEquals("普攻",r.choose(both,200,enemyVisible=true)?.action)
     }
     @Test fun mobileAttackNeedsCompanionAndGlyph() {
         val data=canvas()
@@ -154,17 +156,21 @@ class OrbitTest {
         assertTrue(r.done)
     }
     @Test fun fishingFeedback() {
-        fun dir(pointer:Int):String? {
+        fun steer(pointer:Int):FishingBar.Steering? {
             val data=canvas()
             for(y in 33..42) {
                 for(x in 550..650) data[1200*y+x]=0xff40ce91.toInt()
                 for(x in pointer..pointer+7) data[1200*y+x]=0xffffdf44.toInt()
             }
-            return FishingBar.direction(Pixels(1200,540,data))
+            return FishingBar.read(Pixels(1200,540,data))
         }
-        assertEquals("向左",dir(690))
-        assertEquals("保持",dir(598))
-        assertEquals("向右",dir(490))
+        assertEquals("向左",steer(690)?.direction)
+        assertEquals("保持",steer(598)?.direction)
+        assertEquals("向右",steer(490)?.direction)
+        assertEquals(112L,steer(627)!!.duration)
+        assertEquals(352L,steer(657)!!.duration)
+        assertEquals(352L,steer(537)!!.duration)
+        assertEquals(450L,steer(690)!!.duration)
         assertNull(FishingBar.direction(Pixels(1200,540,canvas())))
     }
     @Test fun drumEdgesAreNotContinuous() {

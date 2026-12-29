@@ -90,7 +90,7 @@ val plans = buildList {
         add(Plan(id,name,Group.Watch,tip,actions.toList()))
     watch("skip","跳过对话","识别跳过按钮，随后处理确认框","跳过","继续对话","确认跳过")
     watch("travel","快速传送","选中地图目的地后点击传送","传送")
-    watch("combat","自动战斗","识别普攻按钮后按出招表循环",*moves.toTypedArray())
+    watch("combat","自动战斗","检测到敌人后按出招表循环，无敌人时等待",*moves.toTypedArray())
     watch("loot","快速拾取","出现拾取提示时点击","拾取")
     watch("message","自动消息","推进游戏中的对话消息","自动消息")
     watch("login","自动进入","进入游戏并领取今日凭证奖励","进入游戏","领取今日奖励")
@@ -111,7 +111,7 @@ data class Config(
     val combo:List<String> = listOf("技能","普攻","普攻","普攻","终结技"),
     val choices:Map<String,String> = emptyMap(), val preview:Boolean = false,
     val singleReward:Boolean=false, val route:Boolean=true,
-    val fishRounds:Int=1, val autoBait:Boolean=false
+    val fishRounds:Int=1, val autoBait:Boolean=false, val autoDodge:Boolean=false
 ) {
     fun toggled(id:String) = if(byId[id]?.group?.direct!=false) this else copy(selected=
         if(id in selected) selected-id else selected+id)
@@ -137,7 +137,11 @@ data class Config(
 data class Hit(val x:Float, val y:Float, val via:String, val confidence:Float=1f)
 data class Command(val action:String, val hit:Hit, val hold:Long=53, val extra:List<Hit> = emptyList(),
     val dragTo:Hit?=null, val settle:Long?=null, val stop:String?=null,
-    val observeOnly:Boolean=false, val beforeSend:((Long)->Unit)?=null, val onSent:((Long)->Unit)?=null)
+    val observeOnly:Boolean=false, val beforeSend:((Long)->Unit)?=null, val onSent:((Long)->Unit)?=null,
+    val followUp:Hit?=null, val followAfterMs:Long=0, val dodgeTiming:DodgeTiming?=null)
+
+data class DodgeTiming(val cueX:Int,val cueY:Int,val obscured:Boolean,val plannedMs:Long,
+                       val waitedMs:Long,val cachedSprint:Boolean,val swapLockMs:Long)
 
 /** A step advances only on an acknowledged gesture. The caller serializes frames and callbacks. */
 class Runner(val config: Config) {
@@ -227,7 +231,7 @@ class Runner(val config: Config) {
         if(combat) { add("普攻"); addAll(config.combo) }
     }.distinct()
 
-    fun choose(found:Map<String,Hit>, now:Long):Command? {
+    fun choose(found:Map<String,Hit>, now:Long,enemyVisible:Boolean=false):Command? {
         for(a in wanted(now)) {
             if(a in moves || a=="再次挑战" && round>=roundLimit) continue
             val h=found[a] ?: continue
@@ -235,8 +239,10 @@ class Runner(val config: Config) {
                 a !in listOf("拾取","继续对话","投掷","接球","传球","扣球","冲刺")) continue
             return Command(a,h,if(a=="抛竿") 380 else 53)
         }
-        if(combat && "普攻" in found) {
-            val move=config.combo[comboIndex % config.combo.size].takeIf { it in found } ?: "普攻"
+        if(combat && enemyVisible && "普攻" in found) {
+            val move=config.combo[comboIndex % config.combo.size].takeIf {
+                it in found && (it!="切换角色" || mobile.canRotate(now))
+            } ?: "普攻"
             return Command(move,found.getValue(move))
         }
         return null

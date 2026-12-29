@@ -37,9 +37,9 @@ class PhoneReplayTest {
         return atlas.Frame(Pixels(1200,540,data),.85f)
     }
     private fun stocked(n:String)=fixture("baitUniversal",n,981,160,44,22)
-    private fun refill(r:Runner,f:MobileAtlas.Frame,expected:String?=null) {
+    private fun refill(r:Runner,f:MobileAtlas.Frame,expected:String?=null,notice:Boolean=false) {
         time+=1400
-        val c=r.fishing.observe(f,time) { null }
+        val c=r.fishing.observe(f,time,{ notice }) { null }
         assertEquals("${r.fishing.hint} ${c?.stop}",expected,c?.action)
         if(c?.stop==null) {
             c?.beforeSend?.invoke(time)
@@ -48,10 +48,22 @@ class PhoneReplayTest {
     }
     private fun enterStore():Runner {
         val r=Runner(Config(selected=listOf("fish"),autoBait=true))
-        refill(r,frame("baitGame"),"检查鱼饵")
+        refill(r,frame("baitGame"),"检查鱼饵",notice=true)
         refill(r,emptyUniversal(),"万能鱼饵已用完 · 前往商店")
         refill(r,frame("baitBuyEntry"),"选择贝壳价万能鱼饵")
         return r
+    }
+    @Test fun depletedUniversalWithoutEquippedBadge() {
+        val notice=frame("baitNotice")
+        val none=frame("baitNone")
+        assertTrue(notice.noBaitBanner())
+        assertFalse(none.noBaitBanner())
+        val r=Runner(Config(selected=listOf("fish"),autoBait=true))
+        refill(r,notice,"检查鱼饵")
+        refill(r,none,"库存为零，等待缺饵提示")
+        refill(r,notice,"抛竿")
+        refill(r,notice,"检查鱼饵",notice=notice.noBaitBanner())
+        refill(r,none,"万能鱼饵已用完 · 前往商店")
     }
     @Test fun stockCheckedOncePerTask() {
         val r=Runner(Config(selected=listOf("fish"),fishRounds=3,autoBait=true))
@@ -61,28 +73,53 @@ class PhoneReplayTest {
         refill(r,frame("baitGame"),"抛竿")
         r.accepted("收鱼",time)
         assertEquals(2,r.round)
-        // Rounds two and three go straight back to the water.
-        refill(r,frame("baitGame"),"抛竿")
-        r.accepted("收鱼",time)
-        assertEquals(3,r.round)
-        refill(r,frame("baitGame"),"抛竿")
+        for(round in 2..3) {
+            assertEquals(round,r.round)
+            refill(r,frame("baitGame"),"抛竿")
+            r.accepted("收鱼",time)
+        }
     }
     @Test fun otherBaitRunsDryAtTaskStart() {
         val r=Runner(Config(selected=listOf("fish"),autoBait=true))
         refill(r,frame("baitPrep"),"检查鱼饵")
         refill(r,frame("baitZero"),"暂停")
     }
-    @Test fun buyOnlyOneAndConfirmCredit() {
+    @Test fun singleSwitchApprovesVerifiedMaxQuote() {
+        val r=Runner(Config(selected=listOf("fish"),autoBait=true))
+        refill(r,frame("baitNotice"),"检查鱼饵",notice=true)
+        refill(r,frame("baitNone"),"万能鱼饵已用完 · 前往商店")
+        refill(r,frame("baitShopNow"),"选择贝壳价万能鱼饵")
+        refill(r,frame("baitSingleNow"),"拉满万能鱼饵数量")
+        refill(r,frame("baitMaxNow"))
+        val c=r.fishing.observe(frame("baitMaxNow"),time+350) { null }
+        assertEquals("补万能鱼饵 ×99 · 495 蓝色贝壳",c?.action)
+        assertNull(c?.stop)
+        assertNotNull(c?.beforeSend)
+        assertTrue(c!!.hit.x in .81f.. .86f && c.hit.y in .92f.. .97f)
+        c.beforeSend!!.invoke(time+350)
+        assertEquals("RECEIPT",r.fishing.baitStage)
+        refill(r,frame("baitMaxNow"))
+    }
+    @Test fun realMaxRejectsNearMax() {
+        val r=Runner(Config(selected=listOf("fish"),autoBait=true))
+        refill(r,frame("baitNotice"),"检查鱼饵",notice=true)
+        refill(r,frame("baitNone"),"万能鱼饵已用完 · 前往商店")
+        refill(r,frame("baitShopNow"),"选择贝壳价万能鱼饵")
+        refill(r,frame("baitSingleNow"),"拉满万能鱼饵数量")
+        refill(r,frame("baitNearMax"),"暂停")
+    }
+    @Test fun buyMaxAndConfirmCredit() {
         val r=enterStore()
-        val empty=stocked("baitBefore")
+        refill(r,stocked("baitBefore"),"拉满万能鱼饵数量")
+        val empty=frame("baitMaxNow")
         refill(r,empty)
         time-=900
-        refill(r,empty,"补万能鱼饵 ×1 · 5 蓝色贝壳")
+        refill(r,empty,"补万能鱼饵 ×99 · 495 蓝色贝壳")
         refill(r,empty)
         refill(r,frame("baitOrder"))
         refill(r,frame("baitReceipt"),"关闭鱼饵回执")
         refill(r,empty)
-        refill(r,stocked("baitAfter"),"已到账 · 关闭商店")
+        refill(r,frame("baitMaxAfter"),"已到账 · 关闭商店")
         refill(r,frame("baitGame"),"检查鱼饵")
         refill(r,frame("baitCounts"),"确认万能鱼饵")
         refill(r,frame("baitGame"),"抛竿")
@@ -93,10 +130,11 @@ class PhoneReplayTest {
             refill(enterStore(),f,"暂停")
         }
         val r=enterStore()
-        val empty=stocked("baitBefore")
+        refill(r,stocked("baitBefore"),"拉满万能鱼饵数量")
+        val empty=frame("baitMaxNow")
         refill(r,empty)
         time-=900
-        refill(r,empty,"补万能鱼饵 ×1 · 5 蓝色贝壳")
+        refill(r,empty,"补万能鱼饵 ×99 · 495 蓝色贝壳")
         time+=9000
         refill(r,empty,"暂停")
     }
@@ -113,7 +151,8 @@ class PhoneReplayTest {
     }
     @Test fun cancelledPurchaseCannotBeRepeated() {
         val r=enterStore()
-        val empty=stocked("baitBefore")
+        refill(r,stocked("baitBefore"),"拉满万能鱼饵数量")
+        val empty=frame("baitMaxNow")
         refill(r,empty)
         val c=r.fishing.observe(empty,time+350) { null }!!
         c.beforeSend!!.invoke(time+350)
@@ -275,15 +314,17 @@ class PhoneReplayTest {
         assertNotNull(lost()?.stop)
         expect(r,"boxClose","领取纪念品")
     }
-    private fun see(r:Runner,name:String):Command? {
+    private fun see(r:Runner,name:String,enemy:Boolean=false):Command? {
         time+=3000
-        val c=r.mobile.observe(frame(name),time,{null}) { emptyMap() }
+        val base=frame(name)
+        val scene=if(enemy) atlas.Frame(withBoss(base.p),.85f) else base
+        val c=r.mobile.observe(scene,time,{null}) { emptyMap() }
         println("$name: ${c?.action} ${c?.hit} ${r.mobile.hint}")
         c?.onSent?.invoke(time)
         return c
     }
-    private fun expect(r:Runner,name:String,a:String):Command {
-        val c=see(r,name)
+    private fun expect(r:Runner,name:String,a:String,enemy:Boolean=false):Command {
+        val c=see(r,name,enemy)
         assertEquals(name,a,c?.action)
         return c!!
     }
@@ -338,10 +379,11 @@ class PhoneReplayTest {
     }
     @Test fun combatCooldownAndSafety() {
         val r=Runner(Config(selected=listOf("combat"),combo=listOf("技能","终结技","切换角色","普攻")))
-        expect(r,"world","技能")
-        expect(r,"basicSkill","普攻")
-        expect(r,"exited","切换角色")
-        expect(r,"strike","普攻")
+        assertNull(see(r,"world"))
+        expect(r,"world","技能",enemy=true)
+        expect(r,"basicSkill","普攻",enemy=true)
+        expect(r,"exited","切换角色",enemy=true)
+        expect(r,"strike","普攻",enemy=true)
         for(n in listOf("game4","challenge","activity","complete","menu","reward","after","coffee","skilluse")) {
             assertNull(n,see(r,n))
         }
@@ -369,9 +411,9 @@ class PhoneReplayTest {
     }
     @Test fun realSkillCooldownAndUltimate() {
         val r=Runner(Config(selected=listOf("combat"),combo=listOf("终结技","技能","终结技")))
-        expect(r,"world","终结技")
-        expect(r,"basicSkill","普攻")
-        expect(r,"walk","普攻")
+        expect(r,"world","终结技",enemy=true)
+        expect(r,"basicSkill","普攻",enemy=true)
+        expect(r,"walk","普攻",enemy=true)
     }
     @Test fun actualScenes() {
         val expectations=mapOf(

@@ -6,6 +6,8 @@ import kotlin.math.roundToInt
  * only before casting, and the luminous ring appears only when a fish bites. */
 class FishingPilot(autoBait:Boolean=false) {
     private val refill=if(autoBait) BaitRefill() else null
+    val baitStage get()=refill?.debugStage ?: "DISABLED"
+    private var startSentAt:Long?=null
     private var cast=false
     private var pulled=false
     private var opened=false
@@ -17,8 +19,8 @@ class FishingPilot(autoBait:Boolean=false) {
         private set
 
     fun reset() {
-        // Bait is inspected once per task run, before the first cast. Later
-        // rounds reuse that result instead of reopening the tackle list.
+        refill?.nextRound()
+        startSentAt=null
         cast=false; pulled=false; opened=false; prepared=false; hint=""
         readySince=null
         resultSince=null
@@ -43,7 +45,10 @@ class FishingPilot(autoBait:Boolean=false) {
         return counts.count { it>=12 }>=3 && counts.sum()>=85
     }
 
-    fun observe(f:MobileAtlas.Frame,time:Long,trained:(String)->Hit?):Command? {
+    fun observe(f:MobileAtlas.Frame,time:Long,trained:(String)->Hit?):Command? =
+        observe(f,time,{ false },trained)
+
+    fun observe(f:MobileAtlas.Frame,time:Long,shortageNotice:()->Boolean,trained:(String)->Hit?):Command? {
         hint=""
         val since=readySince
         readySince=null
@@ -54,6 +59,17 @@ class FishingPilot(autoBait:Boolean=false) {
             val cmd=refill!!.observe(f,time)
             hint=refill.hint
             return cmd
+        }
+        // Read text only around preparation and casting, never during steering or payment.
+        if(refill?.watching==true && !pulled && dismissals==0 &&
+            (f.get("fishSetup",.82f)!=null || f.get("fishBait",.82f)!=null ||
+                f.get("baitList",.88f)!=null || (startSentAt?.let { time-it<2500 }==true)) &&
+            shortageNotice()) {
+            refill.onShortage()
+            cast=false
+            prepared=false
+            startSentAt=null
+            return checkStock()
         }
         if(refill?.busy==true) return checkStock()
         // A delivered touch can be swallowed by the reveal animation. Count the
@@ -84,11 +100,12 @@ class FishingPilot(autoBait:Boolean=false) {
         if(f.get("fishSetup",.82f)!=null) {
             if(refill?.ready==false && !cast && !pulled) return checkStock()
             val begin=button("fishBegin","开始钓鱼",.86f) ?: return waitFor("请检查鱼竿和鱼饵")
+            if(prepared && startSentAt?.let { time-it<1500 }==true) return waitFor("等待钓鱼准备完成")
             if(prepared || cast || pulled || f.bright(begin,-50)<160)
                 return Command("暂停",begin,stop=if(refill!=null)
                     "鱼饵可能在本次任务中用完，请补充后重新开始"
                     else "请检查钓鱼准备和鱼饵，未自动购买")
-            return Command("开始钓鱼",begin,settle=1500,onSent={ prepared=true })
+            return Command("开始钓鱼",begin,settle=if(refill?.watching==true) 180 else 1500,onSent={ prepared=true; startSentAt=it })
         }
         if(f.get("fishExit",.78f)!=null) {
             val ready=f.get("fishBox",.80f)!=null || f.get("fishBait",.82f)!=null
@@ -102,7 +119,7 @@ class FishingPilot(autoBait:Boolean=false) {
                     if(since==null || time-since<4000L) return waitFor("等待鱼获动画结束")
                     return Command("暂停",hook,stop="未确认鱼获，已停止重复抛竿")
                 }
-                return Command("抛竿",hook,380,settle=1200,onSent={ cast=true })
+                return Command("抛竿",hook,380,settle=if(refill?.watching==true) 120 else 1200,onSent={ cast=true; startSentAt=it })
             }
             if(pulled) return waitFor("等待绿区或鱼获结算")
             val hook=button("fishHook","提竿",.78f) ?: return waitFor("等待鱼钩或控条")

@@ -29,6 +29,10 @@ class TouchService:AccessibilityService() {
             c.dragTo?.let { path.lineTo(it.x*w,it.y*h) }
             gesture.addStroke(GestureDescription.StrokeDescription(path,0,c.hold))
         }
+        c.followUp?.let { point ->
+            val path=Path().apply { moveTo(point.x*w,point.y*h) }
+            gesture.addStroke(GestureDescription.StrokeDescription(path,c.followAfterMs,c.hold))
+        }
         val ok=dispatchGesture(gesture.build(),object:GestureResultCallback(){
             override fun onCompleted(gestureDescription:GestureDescription?)=finish(true)
             override fun onCancelled(gestureDescription:GestureDescription?)=finish(false)

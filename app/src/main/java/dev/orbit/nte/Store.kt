@@ -15,9 +15,10 @@ object Live {
     val message=MutableStateFlow("尚未开启屏幕共享")
     val history=MutableStateFlow<List<String>>(emptyList())
     val revisions=MutableStateFlow(0)
-    fun report(msg:String, record:Boolean=false) {
+    fun report(msg:String, record:Boolean=false,frameId:Long?=null) {
         message.value=msg
         if(record) {
+            Diagnostics.report(msg,frameId)
             val time=java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.CHINA).format(java.util.Date())
             history.value=(listOf("$time   $msg")+history.value).take(40)
         }
@@ -27,6 +28,10 @@ object Live {
 class Store(ctx:Context) {
     private val sp=ctx.getSharedPreferences("orbit",Context.MODE_PRIVATE)
     private val root=File(ctx.filesDir,"marks")
+    // Never upgrade a quote-only preference into permission to spend 495 shells.
+    private fun buyMaxBait()=sp.getBoolean("buyMaxBait",
+        sp.getBoolean("autoBait",false) && sp.getBoolean("payMaxBait",false))
+
     fun load():Config {
         val d=Config()
         return Config(sp.getString("pkg",null) ?: d.pkg,
@@ -36,7 +41,8 @@ class Store(ctx:Context) {
                 ?.takeIf { it.isNotEmpty() } ?: d.combo,
             targets.mapValues { (id,list) -> sp.getString(id,null)?.takeIf { it in list } ?: list.first() },
             sp.getBoolean("preview",false),sp.getBoolean("single",false),sp.getBoolean("route",true),
-            sp.getInt("fishRounds",sp.getInt("rounds",1)).coerceIn(fishingRoundsRange),sp.getBoolean("autoBait",false))
+            sp.getInt("fishRounds",sp.getInt("rounds",1)).coerceIn(fishingRoundsRange),buyMaxBait(),
+            sp.getBoolean("autoDodge",false))
     }
     fun save(c:Config) {
         sp.edit {
@@ -44,7 +50,9 @@ class Store(ctx:Context) {
             .putInt("score",c.threshold).putInt("interval",c.interval).putInt("rounds",c.rounds)
             .putBoolean("preview",c.preview).putString("combo",c.combo.joinToString(","))
             .putBoolean("single",c.singleReward).putBoolean("route",c.route)
-            .putInt("fishRounds",c.fishRounds).putBoolean("autoBait",c.autoBait)
+            .putInt("fishRounds",c.fishRounds).putBoolean("buyMaxBait",c.autoBait)
+            .putBoolean("autoDodge",c.autoDodge)
+            .remove("autoBait").remove("payMaxBait")
             c.choices.forEach { (id,value) -> putString(id,value) }
         }
         Live.revisions.value++

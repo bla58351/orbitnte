@@ -99,6 +99,15 @@ class MobileAtlas(stream:InputStream) {
         // button area for a visible glyph. Cooldown numerals occupy only the central strip.
         val dodge by lazy { get("dodge",max(.74f,threshold-.09f)) }
         val jump by lazy { get("jump",max(.74f,threshold-.09f)) }
+        // Skill and portrait offsets were measured from the upper (jump) icon.
+        val combatAnchor get()=jump
+        fun sprint(mark:Hit?):Hit? {
+            val lower=dodge ?: return null
+            val upper=jump ?: return null
+            if(lower.y-upper.y<.09f) return null
+            return mark?.takeIf { abs(it.y-lower.y)<.045f && abs(it.x-lower.x)<.03f }
+                ?: lower.copy(via="下方冲刺键")
+        }
         private fun sharp(hit:Hit?):Boolean {
             if(hit==null) return false
             val cx=(hit.x*p.w).roundToInt()
@@ -109,13 +118,18 @@ class MobileAtlas(stream:InputStream) {
             return bright>90
         }
         val hud by lazy { sharp(dodge) && sharp(jump) }
-        // Bright scenery can wash out the shadow behind the objective text. Cross-check
-        // the adjacent /4 counter before using the alternate title in the training stage.
-        fun enemies():Boolean {
-            if(get("enemies",.73f)!=null) return true
-            val title=get("enemiesBright",.79f) ?: return false
-            return near("enemyCount",title.x-15f/p.w,title.y+22f/p.h,4,3,.78f)!=null
+        private val wave by lazy(LazyThreadSafetyMode.NONE) {
+            val title=get("enemies",.73f) ?: get("enemiesBright",.79f)
+            if(title==null) EnemyDetector.Progress.UNKNOWN
+            else EnemyDetector.progress(p,(title.x*p.w).roundToInt(),(title.y*p.h).roundToInt())
         }
+        // The counter can briefly stay visible after the last enemy dies.
+        val enemyVisible by lazy(LazyThreadSafetyMode.NONE) {
+            wave!=EnemyDetector.Progress.COMPLETE &&
+                (EnemyDetector.healthBar(p) || wave==EnemyDetector.Progress.ACTIVE && get("exit",.78f)!=null) &&
+                get("win",.77f)==null
+        }
+        fun enemies()=wave==EnemyDetector.Progress.ACTIVE
         fun souvenir():Hit? {
             // The diamond changes scale and contrast with distance. Search only the
             // play area, excluding the minimap, party portraits and skill controls.
@@ -129,7 +143,7 @@ class MobileAtlas(stream:InputStream) {
             return best
         }
         fun glyph(dx:Int,dy:Int,r:Int,minimum:Int,ring:Boolean=false):Hit? {
-            val d=dodge ?: return null
+            val d=combatAnchor ?: return null
             val x=(p.w*d.x).roundToInt()+dx
             val y=(p.h*d.y).roundToInt()+dy
             if(x-r<0 || y-r<0 || x+r>=p.w || y+r>=p.h) return null
@@ -155,24 +169,10 @@ class MobileAtlas(stream:InputStream) {
             val joystick=get("joy",.76f) ?: return null
             return joystick.takeIf { it.x<.33f && it.y>.58f }
         }
-        fun team():Hit? {
-            // Search for the lower semicircle of a live teammate's HP meter.
-            val d=dodge ?: return null
-            for(row in listOf(162,235,89)) {
-                for(offset in -8..8 step 2) {
-                    val x=(d.x*p.w).roundToInt()+18+offset
-                    val y=(row*8/7.0).roundToInt()
-                    if(x+30>=p.w) continue
-                    var white=0
-                    for(i in 0..15) {
-                        val a=.15*PI+i*.8*PI/15
-                        if((23..30).any { radius -> p.at(x+(cos(a)*radius).roundToInt(),
-                                y+(sin(a)*radius).roundToInt())>190 }) white++
-                    }
-                    if(white>=12) return Hit(x.toFloat()/p.w,y.toFloat()/p.h,"队友血条",white/16f)
-                }
-            }
-            return null
+        fun team():Hit? = teammates().firstOrNull()?.hit
+        internal fun teammates():List<Teammate> {
+            val d=combatAnchor ?: return emptyList()
+            return partyPortraits(p,(d.x*p.w).roundToInt()+18)
         }
         fun selected(h:Hit):Boolean {
             val x=(h.x*p.w).toInt()

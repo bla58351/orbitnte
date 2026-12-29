@@ -16,10 +16,12 @@ class Vision(private val context:Context) {
     private val cache=mutableMapOf<String,List<Stamp>>()
     private var learned=emptyMap<String,Pair<Hit,Stamp>>()
     private var drums=DrumSensor()
+    private var lastBaitText=-5000L
     private var lastText=-5000L
     private var lastSlow=-5000L
     fun reset(pkg:String) {
         learned=Store(context).read(pkg)
+        lastBaitText=-5000L
         lastText=-5000L
         lastSlow=-5000L
         drums=DrumSensor()
@@ -70,7 +72,7 @@ class Vision(private val context:Context) {
         }
     }
 
-    fun analyze(bmp:Bitmap,p:Pixels,runner:Runner,time:Long):Command? {
+    fun analyze(bmp:Bitmap,p:Pixels,runner:Runner,time:Long,guardOnly:Boolean=false):Command? {
         val id=runner.current?.id
         val threshold=runner.config.threshold/100f
         fun trained(action:String):Hit? {
@@ -78,9 +80,26 @@ class Vision(private val context:Context) {
             return stamp.find(p,Zone(center.x-.08f,center.y-.11f,center.x+.08f,center.y+.11f),
                 threshold,"标定匹配")
         }
-        if(id=="fish") return runner.fishing.observe(mobile.Frame(p,threshold),time,::trained)
+        val frame=mobile.Frame(p,threshold)
+        if(runner.mobile.guarding) {
+            runner.mobile.react(frame,time,::trained)?.let { return it }
+            if(runner.mobile.waitingDodge) return null
+        }
+        if(guardOnly) return null
+        if(id=="fish") {
+            return runner.fishing.observe(frame,time,{
+                if(frame.noBaitBanner()) true else if(time-lastBaitText<220) false else {
+                    lastBaitText=time
+                    val result=Tasks.await(ocr.process(InputImage.fromBitmap(bmp,0)))
+                    result.textBlocks.any { block -> block.lines.any { line ->
+                        val box=line.boundingBox
+                        box!=null && box.exactCenterX()/bmp.width in 0.2f..0.8f && isBaitShortage(line.text)
+                    } }
+                }
+            },::trained)
+        }
         if(id!="drum") {
-            runner.mobile.observe(mobile.Frame(p,threshold),time,::trained) { wanted ->
+            runner.mobile.observe(frame,time,::trained) { wanted ->
                 val matches=mutableMapOf<String,Hit>()
                 readText(bmp,wanted,matches)
                 matches
@@ -94,7 +113,10 @@ class Vision(private val context:Context) {
         }
         val slow=!runner.fast || time-lastSlow>=if(id=="drum") 1500 else 700
         if(slow) lastSlow=time
-        val actions=runner.wanted(time).filter { slow || it in moves || it in learned }
+        // OCR can block the next warning probe for hundreds of milliseconds
+        // when the controls are washed out. Let the reaction path handle it.
+        val enemyVisible=runner.combat && (!runner.mobile.guarding || frame.hud) && frame.enemyVisible
+        val actions=runner.wanted(time).filter { if(it in moves) enemyVisible else slow || it in learned }
         val found=mutableMapOf<String,Hit>()
         val min=runner.config.threshold/100f
         for(a in actions) {
@@ -110,7 +132,7 @@ class Vision(private val context:Context) {
                 lastText=time
             }
         }
-        return runner.choose(found,time)
+        return runner.choose(found,time,enemyVisible)
     }
 }
 

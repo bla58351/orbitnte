@@ -174,6 +174,17 @@ class Panel(private val s:ScreenService) {
                             },LinearLayout.LayoutParams(-1,px(38)).apply {
                                 setMargins(px(2),px(2),px(2),px(2))
                             })
+                            if(p.id=="combat") {
+                                addView(android.widget.Switch(s).apply {
+                                    text="    自动闪避"
+                                    setTextColor(white)
+                                    isChecked=cfg.autoDodge
+                                    setOnCheckedChangeListener { _,value ->
+                                        taskOffset=scroll.scrollY
+                                        saveQueue(cfg.copy(autoDodge=value))
+                                    }
+                                },LinearLayout.LayoutParams(-1,px(38)))
+                            }
                         }
                         scroll.post { scroll.scrollTo(0,taskOffset) }
                         if(group.direct) return@with

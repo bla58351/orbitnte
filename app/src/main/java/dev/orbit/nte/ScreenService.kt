@@ -33,10 +33,15 @@ class ScreenService:Service() {
     private var projection:MediaProjection?=null
     private var display:VirtualDisplay?=null
     private var reader:ImageReader?=null
+    private var combatCapture=false
+    // Only accessed on the single frame worker. Debug encoding owns a separate pixel array.
+    private var captureBitmap:Bitmap?=null
+    private var probeBuffer=IntArray(0)
     private var size=Point()
     private var session=0
     private var busy=false
     private var nextScan=0L
+    private var nextGuard=0L
     private var lastSeen=0L
     private var validSize=true
     private var sampled=false
@@ -100,6 +105,12 @@ class ScreenService:Service() {
             main.postDelayed(this,550)
         }
     }
+    internal fun diagnostics(out:org.json.JSONObject) {
+        out.put("busy",busy).put("width",size.x).put("height",size.y)
+            .put("validSize",validSize).put("foreground",TouchService.active?.foreground(runner.config.pkg)==true)
+            .put("lastFrameAgeMs",if(lastSeen>0) now()-lastSeen else org.json.JSONObject.NULL)
+        if(runner.current?.id=="fish") out.put("baitStage",runner.fishing.baitStage)
+    }
     fun checkGame() {
         if((Live.running.value || binding!=null) && TouchService.active?.foreground(runner.config.pkg)!=true)
             pause("已离开游戏，任务暂停")
@@ -108,15 +119,17 @@ class ScreenService:Service() {
         super.onConfigurationChanged(newConfig)
         if(projection!=null) resize()
     }
-    private fun resize() {
+    private fun resize(combat:Boolean=combatCapture) {
         val s=Point()
         getSystemService(WindowManager::class.java).defaultDisplay.getRealSize(s)
-        if(size==s) return
-        if(display!=null) pause("屏幕尺寸变化，请重新开始")
+        if(size==s && combatCapture==combat) return
+        if(display!=null && size!=s) pause("屏幕尺寸变化，请重新开始")
+        combatCapture=combat
         size=s
         sampled=false
         validSize=true
-        val scale=minOf(1f,810f/minOf(s.x,s.y))
+        // Capture at the recognizer's native resolution for reaction mode.
+        val scale=minOf(1f,(if(combat) 540f else 810f)/minOf(s.x,s.y))
         val w=(s.x*scale).roundToInt()
         val h=(s.y*scale).roundToInt()
         val dpi=resources.displayMetrics.densityDpi
@@ -145,6 +158,7 @@ class ScreenService:Service() {
         overlay.render()
     }
     fun pause(msg:String="任务已暂停") {
+        Diagnostics.clearFrames()
         session++
         Live.running.value=false
         binding=null
@@ -174,11 +188,14 @@ class ScreenService:Service() {
             runner=Runner(config)
             sampled=false
         }
+        if(combatCapture!=runner.mobile.guarding) resize(runner.mobile.guarding)
         session++
         val pkg=runner.config.pkg
-        worker.execute { vision.reset(pkg) }
+        val pilot=runner.mobile
+        worker.execute { pilot.clearProbes(); vision.reset(pkg) }
         lastSeen=now()
         nextScan=now()+400
+        nextGuard=nextScan
         Live.running.value=true
         Live.report("扫描中 · "+runner.title,true)
         overlay.collapse()
@@ -201,28 +218,43 @@ class ScreenService:Service() {
         val image=runCatching { source.acquireLatestImage() }.getOrNull() ?: return
         val time=now()
         lastSeen=time
-        if(busy || time<nextScan || (!Live.running.value && binding==null)) { image.close(); return }
+        if(busy || (!Live.running.value && binding==null)) { image.close(); return }
+        val previewFrame=time<nextScan
+        val guardOnly=previewFrame && binding==null && runner.mobile.guarding && time>=nextGuard
+        if(previewFrame && !guardOnly && (binding!=null || !Diagnostics.wantsPreview(time))) { image.close(); return }
+        val capturedMs=System.currentTimeMillis()
         checkGame()
         if(!Live.running.value && binding==null) { image.close(); return }
         val ticket=session
         val job=runner
         val mark=binding
         val cover=overlay.cover(size)
+        if(job.mobile.guarding) nextGuard=time+42
+        val scratch=guardOnly && !Diagnostics.wantsPreview(time)
         busy=true
         worker.execute {
             try {
                 val bmp=image.use { convert(it,cover) }
-                val scaled=bmp.scale(bmp.width*540/bmp.height,540)
-                val px=scaled.pixels()
+                val scaled=if(bmp.height==540) bmp else bmp.scale(bmp.width*540/bmp.height,540)
+                val px=if(scratch) {
+                    val w=scaled.width; val h=scaled.height
+                    if(probeBuffer.size!=w*h) probeBuffer=IntArray(w*h)
+                    scaled.getPixels(probeBuffer,0,w,0,0,w,h)
+                    Pixels(w,h,probeBuffer)
+                } else scaled.pixels()
                 if(scaled!==bmp) scaled.recycle()
                 val cmd=try {
-                    if(mark==null) vision.analyze(bmp,px,job,time) else null
-                } finally { bmp.recycle() }
+                    if(mark==null && (!previewFrame || guardOnly)) vision.analyze(bmp,px,job,time,guardOnly) else null
+                } finally { if(bmp!==captureBitmap) bmp.recycle() }
                 main.post {
                     busy=false
                     if(ticket!=session) return@post
                     checkGame()
                     if(ticket!=session) return@post
+                    if(previewFrame && cmd==null) {
+                        if(!scratch) Diagnostics.sample(px,capturedMs,now(),false)
+                        return@post
+                    }
                     if(mark!=null) {
                         nextScan=Long.MAX_VALUE
                         overlay.mark(mark) { h ->
@@ -236,6 +268,9 @@ class ScreenService:Service() {
                             }
                         }
                     } else {
+                        val frameId=Diagnostics.sample(if(scratch) Pixels(px.w,px.h,px.rgb.copyOf()) else px,
+                            capturedMs,now(),cmd!=null)
+                        Diagnostics.scan(cmd,now()-time,frameId,capturedMs)
                         sampled=true
                         if(cmd==null) {
                             nextScan=time+when {
@@ -245,7 +280,8 @@ class ScreenService:Service() {
                             }
                             val hint=if(job.current?.id=="fish") job.fishing.hint else job.mobile.hint
                             Live.report(hint.ifEmpty { "等待 · "+job.wanted(time).take(3).joinToString(" / ") })
-                        } else if(now()-time<(if(cmd.beforeSend!=null) 500 else 1350)) execute(cmd,job,ticket)
+                        } else if(now()-time<(if(cmd.followUp!=null) 180 else if(cmd.beforeSend!=null) 500 else 1350))
+                            execute(cmd,job,ticket,frameId,time)
                         else Live.report("画面处理超时，重新扫描")
                     }
                 }
@@ -260,7 +296,11 @@ class ScreenService:Service() {
     private fun convert(image:Image,cover:RectF?):Bitmap {
         val plane=image.planes.first()
         val stride=plane.rowStride/plane.pixelStride
-        val b=createBitmap(stride,image.height)
+        val b=if(image.height==540) {
+            val old=captureBitmap
+            if(old!=null && old.width==stride && old.height==image.height) old
+            else createBitmap(stride,image.height).also { old?.recycle(); captureBitmap=it }
+        } else createBitmap(stride,image.height)
         val buffer=plane.buffer
         if(buffer.remaining()>=b.byteCount) b.copyPixelsFromBuffer(buffer)
         else {
@@ -273,19 +313,21 @@ class ScreenService:Service() {
         // The cropped bitmap can be immutable. Mask the user interface on the mutable buffer first.
         if(cover!=null) Canvas(b).drawRect(cover.left*image.width,cover.top*image.height,
             cover.right*image.width,cover.bottom*image.height,Paint().apply { color=Color.BLACK })
-        return if(stride==image.width) b else Bitmap.createBitmap(b,0,0,image.width,image.height).also { b.recycle() }
+        return if(stride==image.width) b else Bitmap.createBitmap(b,0,0,image.width,image.height).also {
+            if(b!==captureBitmap) b.recycle()
+        }
     }
-    private fun execute(c:Command,job:Runner,ticket:Int) {
+    private fun execute(c:Command,job:Runner,ticket:Int,frameId:Long?,capturedAt:Long) {
         c.stop?.let { pause(it); return }
         val access=TouchService.active
         if(access==null || !access.foreground(job.config.pkg)) { pause("游戏不在前台"); return }
         val cover=overlay.cover(size)
-        if((listOfNotNull(c.hit,c.dragTo)+c.extra).any { cover?.contains(it.x,it.y)==true }) {
+        if((listOfNotNull(c.hit,c.dragTo,c.followUp)+c.extra).any { cover?.contains(it.x,it.y)==true }) {
             pause("按钮被遮挡，请拖动悬浮窗"); return
         }
         val info="${c.action} · ${c.hit.via} ${(c.hit.confidence*100).roundToInt()}%"
         if(job.config.preview) {
-            Live.report("预览 $info  (${(c.hit.x*size.x).toInt()}, ${(c.hit.y*size.y).toInt()})",true)
+            Live.report("预览 $info  (${(c.hit.x*size.x).toInt()}, ${(c.hit.y*size.y).toInt()})",true,frameId)
             nextScan=now()+850
             return
         }
@@ -294,7 +336,7 @@ class ScreenService:Service() {
             if(ticket!=session) return
             if(!ok) { pause("手势被取消，已暂停"); return }
             c.onSent?.invoke(now()) ?: job.accepted(c.action,now())
-            Live.report(info,true)
+            Live.report(info,true,frameId)
             nextScan=now()+(c.settle ?: when {
                 c.action in tracks -> 10
                 c.action=="向左" || c.action=="向右" -> 25
@@ -306,10 +348,12 @@ class ScreenService:Service() {
         if(c.observeOnly) { complete(true); return }
         busy=true
         c.beforeSend?.invoke(now())
+        Diagnostics.dispatch(now()-capturedAt)
         access.send(c,size.x,size.y,::complete)
     }
     override fun onDestroy() {
         active=null
+        Diagnostics.clearFrames()
         session++
         Live.running.value=false
         Live.capture.value=false
@@ -319,7 +363,7 @@ class ScreenService:Service() {
         reader?.close()
         projection?.unregisterCallback(callback)
         projection?.stop()
-        worker.execute { vision.close() }
+        worker.execute { captureBitmap?.recycle(); vision.close() }
         worker.shutdown()
         Live.report(stopReason,true)
         super.onDestroy()

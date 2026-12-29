@@ -23,8 +23,8 @@ world guide 706 33 26 24
 world phone 977 34 18 21
 world season 751 34 25 23
 world city 189 33 23 21
-world dodge 926 326 41 45
-world jump 929 410 37 46
+world jump 926 326 41 45
+world dodge 929 410 37 46
 world attackA 847 364 60 61
 world ultA 773 330 47 47
 exited attackB 847 364 57 53
@@ -106,6 +106,8 @@ baitPrep prepBait 885 325 19 18
 baitSelect baitList 525 155 74 21
 baitSelect baitBag 405 234 39 43
 baitSelect baitCheck 423 215 17 17
+baitNotice baitNoticeLeft 482 237 79 17.5
+baitNotice baitNoticeRight 568 237 79 17.5
 baitZero baitEmpty 462 266 12 10
 baitSelect baitCancel 424 317 40 16
 baitSelect baitEquip 626 317 40 16
@@ -124,6 +126,12 @@ baitUniversal costFive 945 388 22 12
 baitUniversal buyBait 877 447 42 17
 baitReceipt gearReceipt 525 202 56 17
 baitReceipt gearDismiss 525 414 113 18
+baitSingleNow maxBait 970.375 413.875 20.125 20.125
+baitMaxNow qty99 833.0 387.625 21.0 12.25
+baitMaxNow cost495 945.0 387.625 28.0 12.25
+baitMaxNow sliderEnd 928.375 413.875 19.25 15.75
+baitNearMax qty98 833.0 387.625 21.0 12.25
+baitNearMax cost490 945.0 387.625 28.0 12.25
 """
 with BytesIO() as out:
     for row in regions.strip().splitlines():

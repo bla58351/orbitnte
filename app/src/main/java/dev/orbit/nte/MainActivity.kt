@@ -35,6 +35,7 @@ class MainActivity:ComponentActivity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        Diagnostics.cleanup(this)
         store=Store(this)
         setContent {
             val rev by Live.revisions.collectAsState()
